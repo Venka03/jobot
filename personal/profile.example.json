@@ -1,0 +1,31 @@
+{
+  "is_placeholder": true,
+  "full_name": "REPLACE_WITH_YOUR_NAME",
+  "email": "",
+  "phone": "",
+  "city": "",
+  "links": [],
+  "facts": [
+    {
+      "id": "education_1",
+      "category": "Education",
+      "text": "REPLACE_WITH_DEGREE_INSTITUTION_AND_DATES",
+      "tags": [],
+      "verified": false
+    },
+    {
+      "id": "experience_1",
+      "category": "Experience",
+      "text": "REPLACE_WITH_A_TRUE_ROLE_OR_PROJECT_AND_ITS_CONTEXT",
+      "tags": [],
+      "verified": false
+    }
+  ],
+  "answers": {
+    "work_authorization": "",
+    "notice_period": "",
+    "salary_expectation": "",
+    "languages": ""
+  }
+}
+

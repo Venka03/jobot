@@ -1,0 +1,241 @@
+from __future__ import annotations
+
+import asyncio
+import html
+import ipaddress
+import json
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from urllib.parse import quote, urljoin, urlsplit
+from urllib.robotparser import RobotFileParser
+
+import httpx
+from bs4 import BeautifulSoup
+
+from .config import SourceConfig
+from .models import Job, require_https
+
+USER_AGENT = "ZurichJobBot/0.1 (personal job search)"
+
+
+def plain(value: str) -> str:
+    return BeautifulSoup(html.unescape(value or ""), "html.parser").get_text(" ", strip=True)
+
+
+def date(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            return parsedate_to_datetime(value)
+        except (ValueError, TypeError):
+            return None
+
+
+def public_url(url: str) -> str:
+    require_https(url)
+    host = urlsplit(url).hostname or ""
+    if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".internal")):
+        raise ValueError("Local network URLs are not job sources")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return url
+    if not address.is_global:
+        raise ValueError("Private IP addresses are not job sources")
+    return url
+
+
+class Fetcher:
+    """Bounded GETs, robots rules, request spacing, and validated redirects."""
+
+    def __init__(self, client: httpx.AsyncClient):
+        self.client = client
+        self.robots: dict[str, RobotFileParser] = {}
+        self.last_request: dict[str, float] = {}
+
+    async def _get(self, url: str) -> httpx.Response:
+        for _ in range(6):
+            public_url(url)
+            origin = f"https://{urlsplit(url).netloc}"
+            rules = self.robots.get(origin)
+            delay = max(1, (rules.crawl_delay(USER_AGENT) or rules.crawl_delay("*") or 1)
+                        if rules else 1)
+            await asyncio.sleep(max(0, self.last_request.get(origin, 0) + delay - time.monotonic()))
+            self.last_request[origin] = time.monotonic()
+            async with self.client.stream("GET", url, headers={"User-Agent": USER_AGENT},
+                                          follow_redirects=False) as response:
+                if response.is_redirect:
+                    url = urljoin(url, response.headers["location"])
+                    # Redirect destinations must also permit crawling.
+                    if urlsplit(url).path != "/robots.txt":
+                        await self.allowed(url)
+                    continue
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > 8_000_000:
+                        raise ValueError("Job source response exceeds 8 MB")
+                return httpx.Response(response.status_code, headers=response.headers,
+                                      content=bytes(data), request=response.request)
+        raise ValueError("Too many job source redirects")
+
+    async def allowed(self, url: str) -> None:
+        public_url(url)
+        origin = f"https://{urlsplit(url).netloc}"
+        if origin not in self.robots:
+            response = await self._get(origin + "/robots.txt")
+            rules = RobotFileParser(origin + "/robots.txt")
+            if response.status_code == 404:
+                rules.parse([])
+            else:
+                response.raise_for_status()
+                rules.parse(response.text.splitlines())
+            self.robots[origin] = rules
+        if not self.robots[origin].can_fetch(USER_AGENT, url):
+            raise ValueError("Source robots.txt disallows this URL")
+
+    async def get(self, url: str) -> httpx.Response:
+        await self.allowed(url)
+        response = await self._get(url)
+        response.raise_for_status()
+        return response
+
+
+def jsonld_jobs(document: str, page_url: str, source: SourceConfig) -> list[Job]:
+    soup = BeautifulSoup(document, "html.parser")
+    result: list[Job] = []
+
+    def walk(value):
+        if isinstance(value, list):
+            for child in value:
+                yield from walk(child)
+        elif isinstance(value, dict):
+            kind = value.get("@type", [])
+            if kind == "JobPosting" or isinstance(kind, list) and "JobPosting" in kind:
+                yield value
+            else:
+                for child in value.values():
+                    if isinstance(child, (dict, list)):
+                        yield from walk(child)
+
+    for script in soup.select("script[type='application/ld+json']"):
+        try:
+            entries = list(walk(json.loads(script.string or script.get_text())))
+        except (json.JSONDecodeError, TypeError):
+            continue
+        for item in entries:
+            locations = item.get("jobLocation", [])
+            locations = locations if isinstance(locations, list) else [locations]
+            names = []
+            for loc in locations:
+                if isinstance(loc, str):
+                    names.append(loc)
+                elif isinstance(loc, dict):
+                    address = loc.get("address", {})
+                    if isinstance(address, str):
+                        names.append(address)
+                    elif isinstance(address, dict):
+                        names.append(", ".join(str(address[k]) for k in
+                                              ("addressLocality", "addressRegion", "addressCountry")
+                                              if address.get(k)))
+            company = item.get("hiringOrganization", {})
+            company = company.get("name", "") if isinstance(company, dict) else str(company)
+            identifier = item.get("identifier", "")
+            identifier = identifier.get("value", "") if isinstance(identifier, dict) else identifier
+            try:
+                result.append(Job(
+                    source=source.name, external_id=str(identifier), title=plain(item["title"]),
+                    company=company or source.company, location="; ".join(names) or source.location,
+                    url=urljoin(page_url, item.get("url") or page_url),
+                    description=plain(item.get("description", ""))[:60000],
+                    published_at=date(item.get("datePosted")), expires_at=date(item.get("validThrough")),
+                    remote=item.get("jobLocationType") == "TELECOMMUTE",
+                ))
+            except (ValueError, KeyError, TypeError):
+                continue
+    return result
+
+
+def rss_jobs(document: str, source: SourceConfig) -> list[Job]:
+    if "<!DOCTYPE" in document.upper() or "<!ENTITY" in document.upper():
+        raise ValueError("XML entity/doctype declarations are not accepted")
+    root = ET.fromstring(document)
+    jobs = []
+    for entry in list(root.iter("item")) + list(root.iter("{http://www.w3.org/2005/Atom}entry")):
+        values: dict[str, str] = {}
+        link = ""
+        for child in entry:
+            name = child.tag.rsplit("}", 1)[-1]
+            values[name] = child.text or ""
+            if name == "link" and child.attrib.get("rel", "alternate") == "alternate":
+                link = child.attrib.get("href", "") or child.text or ""
+        if not link or not values.get("title"):
+            continue
+        try:
+            jobs.append(Job(
+                source=source.name, external_id=values.get("guid", values.get("id", link)),
+                title=plain(values["title"]), company=source.company,
+                location=values.get("location") or values.get("coverage") or source.location,
+                url=urljoin(source.url, link),
+                description=plain(values.get("description") or values.get("content") or
+                                  values.get("summary", ""))[:60000],
+                published_at=date(values.get("pubDate") or values.get("published")),
+            ))
+        except ValueError:
+            continue
+    return jobs
+
+
+async def fetch_source(source: SourceConfig, fetcher: Fetcher) -> list[Job]:
+    if source.kind == "greenhouse":
+        board = quote(source.board, safe="")
+        response = await fetcher.get(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true")
+        return [Job(
+            source=source.name, external_id=str(item["id"]), title=item["title"],
+            company=source.company or source.board, location=item.get("location", {}).get("name", ""),
+            url=item["absolute_url"], description=plain(item.get("content", ""))[:60000],
+            # updated_at is not the original publication date.
+        ) for item in response.json().get("jobs", [])]
+    if source.kind == "lever":
+        host = "api.eu.lever.co" if source.lever_region == "eu" else "api.lever.co"
+        jobs = []
+        for page in range(source.max_pages):
+            response = await fetcher.get(
+                f"https://{host}/v0/postings/{quote(source.board, safe='')}?mode=json&limit=100&skip={page * 100}"
+            )
+            items = response.json()
+            if not isinstance(items, list):
+                raise ValueError("Unexpected Lever feed shape")
+            for item in items:
+                description = item.get("descriptionPlain", "")
+                for section in item.get("lists", []):
+                    description += "\n" + section.get("text", "") + "\n" + plain(section.get("content", ""))
+                description += "\n" + item.get("additionalPlain", "")
+                jobs.append(Job(
+                    source=source.name, external_id=item["id"], title=item["text"],
+                    company=source.company or source.board,
+                    location=item.get("categories", {}).get("location", ""),
+                    url=item["hostedUrl"], apply_url=item.get("applyUrl", ""),
+                    description=description[:60000], remote=item.get("workplaceType") == "remote",
+                ))
+            if len(items) < 100:
+                break
+        return jobs
+    response = await fetcher.get(source.url)
+    if source.kind == "rss":
+        return rss_jobs(response.text, source)
+    jobs = jsonld_jobs(response.text, str(response.url), source)
+    if source.link_selector:
+        soup = BeautifulSoup(response.text, "html.parser")
+        urls = dict.fromkeys(urljoin(str(response.url), a["href"])
+                            for a in soup.select(source.link_selector) if a.get("href"))
+        for url in list(urls)[:source.max_pages]:
+            detail = await fetcher.get(url)
+            jobs.extend(jsonld_jobs(detail.text, str(detail.url), source))
+    return list({job.id: job for job in jobs}.values())
+

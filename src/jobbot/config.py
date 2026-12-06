@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+from pydantic import Field, field_validator
+
+from .models import DocumentManifest, Model, Profile
+
+
+class BotConfig(Model):
+    poll_interval_seconds: int = Field(default=3600, ge=60)
+    max_applications_per_day: int = Field(default=5, ge=1)
+    max_jobs_per_scan: int = Field(default=100, ge=1, le=1000)
+    timezone: str = "Europe/Zurich"
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value: str) -> str:
+        ZoneInfo(value)
+        return value
+
+
+class Paths(Model):
+    profile: str = "personal/profile.json"
+    documents: str = "personal/documents.json"
+    cv_template: str = "personal/cv/base.tex"
+    database: str = "data/jobbot.sqlite3"
+    output: str = "output"
+
+
+class SearchConfig(Model):
+    regions: list[str] = Field(default_factory=lambda: ["Zurich", "Zürich", "Zuerich"])
+    roles: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    exclude_keywords: list[str] = Field(default_factory=list)
+    exclude_companies: list[str] = Field(default_factory=list)
+    include_remote: bool = False
+    min_score: float = Field(default=0.35, ge=0, le=1)
+    max_age_days: int = Field(default=30, ge=1)
+
+
+class ApplicationsConfig(Model):
+    mode: Literal["dry_run", "review", "auto"] = "dry_run"
+    require_phone: bool = False
+    pdf_engine: Literal["auto", "pdflatex", "tectonic", "reportlab"] = "auto"
+    required_document_kinds: list[str] = Field(default_factory=list)
+
+
+class AIConfig(Model):
+    enabled: bool = False
+    timeout_seconds: int = Field(default=60, ge=1, le=180)
+    max_calls_per_scan: int = Field(default=10, ge=1, le=100)
+    letter_language: str = "English"
+
+
+class SourceConfig(Model):
+    name: str
+    kind: Literal["greenhouse", "lever", "jsonld", "rss"]
+    enabled: bool = False
+    board: str = ""
+    lever_region: Literal["global", "eu"] = "global"
+    url: str = ""
+    link_selector: str = ""
+    max_pages: int = Field(default=25, ge=1, le=200)
+    company: str = ""
+    location: str = ""
+
+
+class Route(Model):
+    name: str
+    enabled: bool = False
+    host: str
+    kind: Literal["email", "browser"]
+    recipient: str = ""
+    form_selector: str = "form"
+    submit_selector: str = "button[type='submit']"
+    success_selector: str = ""
+    success_url_contains: str = ""
+    headless: bool = True
+    fields: dict[str, str] = Field(default_factory=dict)
+    files: dict[str, str] = Field(default_factory=dict)
+    # Checkbox/radio selectors must be explicitly chosen by the owner.
+    checks: dict[str, bool] = Field(default_factory=dict)
+    selects: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("host")
+    @classmethod
+    def hostname_only(cls, value: str) -> str:
+        if not value or any(c in value for c in "/:@* "):
+            raise ValueError("route.host must be an exact hostname without wildcards")
+        return value.lower()
+
+
+class Config(Model):
+    bot: BotConfig = Field(default_factory=BotConfig)
+    paths: Paths = Field(default_factory=Paths)
+    search: SearchConfig = Field(default_factory=SearchConfig)
+    applications: ApplicationsConfig = Field(default_factory=ApplicationsConfig)
+    ai: AIConfig = Field(default_factory=AIConfig)
+    sources: list[SourceConfig] = Field(default_factory=list)
+    routes: list[Route] = Field(default_factory=list)
+
+
+class Workspace:
+    def __init__(self, config_path: str | Path = "config.toml"):
+        self.config_path = Path(config_path).resolve()
+        self.root = self.config_path.parent
+        load_dotenv(self.root / ".env", override=False)
+        self.config = Config.model_validate(tomllib.loads(self.config_path.read_text(encoding="utf-8")))
+
+    def path(self, name: str) -> Path:
+        path = (self.root / name).resolve()
+        if not path.is_relative_to(self.root):
+            raise ValueError(f"Path must be inside workspace: {name}")
+        return path
+
+    def profile(self) -> Profile:
+        return Profile.model_validate_json(self.path(self.config.paths.profile).read_text(encoding="utf-8"))
+
+    def manifest(self) -> DocumentManifest:
+        return DocumentManifest.model_validate_json(
+            self.path(self.config.paths.documents).read_text(encoding="utf-8")
+        )
+
+    def readiness(self) -> list[str]:
+        problems = self.profile().readiness(self.config.applications.require_phone)
+        if not self.config.search.roles:
+            problems.append("search.roles is empty")
+        if not any(source.enabled for source in self.config.sources):
+            problems.append("no job sources enabled")
+        if not any(route.enabled for route in self.config.routes):
+            problems.append("no application routes enabled")
+        return problems
+

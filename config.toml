@@ -1,0 +1,105 @@
+[bot]
+poll_interval_seconds = 3600
+max_applications_per_day = 5
+max_jobs_per_scan = 100
+timezone = "Europe/Zurich"
+
+[paths]
+profile = "personal/profile.json"
+documents = "personal/documents.json"
+cv_template = "personal/cv/base.tex"
+database = "data/jobbot.sqlite3"
+output = "output"
+
+[search]
+regions = ["Zurich", "Zürich", "Zuerich"]
+# Fill these later. An empty roles list prevents LIVE applications.
+roles = []
+keywords = []
+exclude_keywords = []
+exclude_companies = []
+include_remote = false
+min_score = 0.35
+# First discovery is new, even if a source has no publication date.
+max_age_days = 30
+
+[applications]
+# dry_run: prepare only; review: prepare then /apply ID; auto: submit eligible jobs.
+# Live submissions also require JOBBOT_LIVE=1 in the process environment.
+mode = "dry_run"
+require_phone = false
+# auto: pdflatex or tectonic if installed, otherwise a plain PDF fallback.
+# reportlab: always generate plain PDFs as well as the tailored .tex source.
+pdf_engine = "auto"
+# A required named document absent from the manifest/folder blocks submission.
+required_document_kinds = []
+
+[ai]
+enabled = false
+timeout_seconds = 60
+max_calls_per_scan = 10
+letter_language = "English"
+
+# Enable and configure specific sources below. Nothing is scraped until enabled.
+# Public ATS feeds do not require employer credentials to READ job offers.
+[[sources]]
+name = "example-greenhouse"
+kind = "greenhouse"
+enabled = false
+board = "REPLACE_WITH_COMPANY_BOARD_TOKEN"
+
+[[sources]]
+name = "example-lever"
+kind = "lever"
+enabled = false
+board = "REPLACE_WITH_COMPANY_SITE_NAME"
+lever_region = "global"
+
+[[sources]]
+name = "example-career-page"
+kind = "jsonld"
+enabled = false
+url = "https://careers.example.com/jobs"
+link_selector = "a.job-link"
+max_pages = 25
+
+[[sources]]
+name = "example-rss"
+kind = "rss"
+enabled = false
+url = "https://careers.example.com/jobs.xml"
+company = "REPLACE_WITH_COMPANY_NAME"
+
+# Application routes are configured by you, never selected by scraped job text.
+# Match the exact hostname of an offer or apply URL.
+[[routes]]
+name = "example-email-route"
+enabled = false
+host = "careers.example.com"
+kind = "email"
+recipient = "recruiting@example.com"
+
+[[routes]]
+name = "example-browser-form"
+enabled = false
+host = "apply.example.com"
+kind = "browser"
+form_selector = "form#application"
+submit_selector = "button[type='submit']"
+# Success must be observable after submission; HTTP 200 alone is insufficient.
+success_selector = "[data-application-success]"
+success_url_contains = "/thank-you"
+headless = true
+
+# Keys are CSS selectors; values refer to verified profile fields, answer keys,
+# or document kinds. Arbitrary questions are never answered by the AI.
+[routes.fields]
+"input[name='name']" = "profile.full_name"
+"input[name='email']" = "profile.email"
+"input[name='phone']" = "profile.phone"
+"input[name='work_authorization']" = "answers.work_authorization"
+
+[routes.files]
+"input[name='resume']" = "cv"
+"input[name='cover_letter']" = "motivation_letter"
+

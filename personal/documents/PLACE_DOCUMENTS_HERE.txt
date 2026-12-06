@@ -1,0 +1,3 @@
+Put certificates and other attachments here, then enable them in ../documents.json.
+Only explicitly registered files are eligible for submission.
+

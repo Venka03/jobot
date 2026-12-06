@@ -1,0 +1,23 @@
+{
+  "documents": [
+    {
+      "kind": "degree_certificate",
+      "path": "personal/documents/degree_certificate.pdf",
+      "description": "University degree certificate",
+      "enabled": false,
+      "always_attach": false,
+      "required": false,
+      "keywords": ["degree certificate", "diploma", "abschlusszeugnis", "diplôme"]
+    },
+    {
+      "kind": "references",
+      "path": "personal/documents/references.pdf",
+      "description": "Employment references",
+      "enabled": false,
+      "always_attach": false,
+      "required": false,
+      "keywords": ["employment reference", "arbeitszeugnis", "reference letter"]
+    }
+  ]
+}
+
