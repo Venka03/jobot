@@ -30,6 +30,9 @@ def input_fingerprint(workspace: Workspace, profile: Profile) -> str:
     digest = hashlib.sha256(profile.model_dump_json().encode())
     digest.update(workspace.manifest().model_dump_json().encode())
     digest.update(str(workspace.config.applications.model_dump()).encode())
+    original = workspace.config.paths.original_cv_pdf
+    if original:
+        digest.update(workspace.path(original).read_bytes())
     template = workspace.path(workspace.config.paths.cv_template)
     for asset in sorted(template.parent.rglob("*")):
         if asset.is_file():
@@ -48,6 +51,7 @@ def latex_escape(value: str) -> str:
 def pdf_font() -> str:
     # Use a Unicode font when available, with portable fallbacks.
     for path in [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts/arial.ttf",
+                 Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
                  Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")]:
         if path.is_file():
             if "JobBotSans" not in pdfmetrics.getRegisteredFontNames():
@@ -104,13 +108,13 @@ def select_attachments(workspace: Workspace, manifest: DocumentManifest,
     required |= {doc.kind for doc in manifest.documents if doc.required}
     for kind in sorted(required):
         if kind not in catalog or not catalog[kind].enabled:
-            raise MissingInformation(f"Required attachment '{kind}' is not enabled in personal/documents.json")
+            raise MissingInformation(f"Required attachment '{kind}' is not enabled. Upload the file in Telegram with caption /attach JOB_ID {kind}")
     for doc in manifest.documents:
         if not doc.enabled or not (doc.always_attach or doc.kind in required):
             continue
         path = workspace.path(doc.path)
         if not path.is_file():
-            raise MissingInformation(f"Attachment is missing: {doc.path}")
+            raise MissingInformation(f"Attachment is missing: {doc.path}. Upload it with caption /attach JOB_ID {doc.kind}")
         if path.suffix.lower() not in {".pdf", ".docx", ".png", ".jpg", ".jpeg"}:
             raise MissingInformation(f"Unsupported attachment type: {path.name}")
         if path.stat().st_size > 15_000_000:
@@ -167,7 +171,11 @@ def prepare_packet(workspace: Workspace, job_id: str, job: Job, profile: Profile
     cv_source = latex_dir / "jobbot_cv.tex"
     cv_source.write_text(content, encoding="utf-8")
     cv = directory / "cv.pdf"
-    if compile_latex(cv_source, workspace.config.applications.pdf_engine):
+    original = workspace.config.paths.original_cv_pdf
+    if original and plan.fact_ids == list(facts_by_id):
+        shutil.copyfile(workspace.path(original), cv)
+        warnings.append("Used your approved original PDF; the selected CV facts and their order are unchanged.")
+    elif compile_latex(cv_source, workspace.config.applications.pdf_engine):
         shutil.copyfile(cv_source.with_suffix(".pdf"), cv)
     else:
         warnings.append("Plain PDF renderer used; LaTeX source retained in latex/jobbot_cv.tex")

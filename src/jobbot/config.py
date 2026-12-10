@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import os
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Literal
@@ -28,11 +31,21 @@ class Paths(Model):
     profile: str = "personal/profile.json"
     documents: str = "personal/documents.json"
     cv_template: str = "personal/cv/base.tex"
+    original_cv_pdf: str = ""
     database: str = "data/jobbot.sqlite3"
     output: str = "output"
 
 
+class WorkPreference(Model):
+    mode: Literal["onsite", "hybrid", "remote", "local"]
+    region: str = Field(min_length=1)
+
+
 class SearchConfig(Model):
+    work_preferences: list[WorkPreference] = Field(default_factory=list)
+    employment_types: list[str] = Field(default_factory=list)
+    prioritize_roles: bool = False
+    excluded_roles: list[str] = Field(default_factory=list)
     regions: list[str] = Field(default_factory=lambda: ["Zurich", "Zürich", "Zuerich"])
     roles: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
@@ -44,6 +57,7 @@ class SearchConfig(Model):
 
 
 class ApplicationsConfig(Model):
+    greenhouse_forms: bool = False
     mode: Literal["dry_run", "review", "auto"] = "dry_run"
     require_phone: bool = False
     pdf_engine: Literal["auto", "pdflatex", "tectonic", "reportlab"] = "auto"
@@ -51,6 +65,7 @@ class ApplicationsConfig(Model):
 
 
 class AIConfig(Model):
+    provider: Literal["api", "chatgpt"] = "api"
     enabled: bool = False
     timeout_seconds: int = Field(default=60, ge=1, le=180)
     max_calls_per_scan: int = Field(default=10, ge=1, le=100)
@@ -59,7 +74,7 @@ class AIConfig(Model):
 
 class SourceConfig(Model):
     name: str
-    kind: Literal["greenhouse", "lever", "jsonld", "rss"]
+    kind: Literal["greenhouse", "lever", "jsonld", "rss", "arbeitnow", "himalayas"]
     enabled: bool = False
     board: str = ""
     lever_region: Literal["global", "eu"] = "global"
@@ -81,6 +96,7 @@ class Route(Model):
     success_selector: str = ""
     success_url_contains: str = ""
     headless: bool = True
+    match_document_labels: bool = False
     fields: dict[str, str] = Field(default_factory=dict)
     files: dict[str, str] = Field(default_factory=dict)
     # Checkbox/radio selectors must be explicitly chosen by the owner.
@@ -105,12 +121,38 @@ class Config(Model):
     routes: list[Route] = Field(default_factory=list)
 
 
+def atomic_write(path: Path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        temp = Path(handle.name)
+        try:
+            handle.write(data)
+        except BaseException:
+            handle.close()
+            temp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 class Workspace:
     def __init__(self, config_path: str | Path = "config.toml"):
         self.config_path = Path(config_path).resolve()
         self.root = self.config_path.parent
         load_dotenv(self.root / ".env", override=False)
-        self.config = Config.model_validate(tomllib.loads(self.config_path.read_text(encoding="utf-8")))
+        self.setup_file = self.path("personal/jobbot-setup.json")
+        self.reload()
+
+    def reload(self):
+        raw = tomllib.loads(self.config_path.read_text(encoding="utf-8"))
+        if self.setup_file.is_file():
+            setup = json.loads(self.setup_file.read_text(encoding="utf-8"))
+            for section in ("paths", "search", "ai", "applications"):
+                raw.setdefault(section, {}).update(setup[section])
+            raw.setdefault("sources", []).extend(setup["sources"])
+        self.config = Config.model_validate(raw)
 
     def path(self, name: str) -> Path:
         path = (self.root / name).resolve()
@@ -132,7 +174,7 @@ class Workspace:
             problems.append("search.roles is empty")
         if not any(source.enabled for source in self.config.sources):
             problems.append("no job sources enabled")
-        if not any(route.enabled for route in self.config.routes):
+        if not self.config.applications.greenhouse_forms and not any(route.enabled for route in self.config.routes):
             problems.append("no application routes enabled")
         return problems
 

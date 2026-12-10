@@ -10,6 +10,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
+from .ai import find_codex
 from .config import Workspace
 from .engine import Engine
 from .models import Job, Profile, utcnow
@@ -57,6 +58,8 @@ def doctor(workspace: Workspace) -> dict:
         "telegram_token_configured": bool(os.environ.get("TELEGRAM_BOT_TOKEN")),
         "telegram_chat_configured": bool(os.environ.get("TELEGRAM_CHAT_ID")),
         "ai_enabled": workspace.config.ai.enabled,
+        "ai_provider": workspace.config.ai.provider if workspace.config.ai.enabled else "offline",
+        "codex_cli": find_codex(),
         "ai_key_configured": bool(os.environ.get("OPENAI_API_KEY")),
         "latex_compiler": shutil.which("pdflatex") or shutil.which("tectonic"),
         "pdf_engine": workspace.config.applications.pdf_engine,

@@ -13,26 +13,46 @@ from urllib.parse import urlsplit
 
 from .config import Route
 from .documents import MissingInformation
-from .models import Job, Packet, Profile
+from .models import Job, Packet, Profile, normalized
+from .tailoring import DOCUMENT_HINTS
 
 
 class DeliveryUncertain(RuntimeError):
     """An external side effect may have happened; never automatically retry."""
 
 
-def route_for(job: Job, routes: list[Route]) -> Route | None:
+class RequiredUpload(MissingInformation):
+    def __init__(self, kind: str):
+        self.kind = kind
+        super().__init__(f"The form requires a file for {kind}.")
+
+
+def route_for(job: Job, routes: list[Route], greenhouse_forms: bool = False) -> Route | None:
     apply_host = urlsplit(job.apply_url or job.url).hostname
     offer_host = urlsplit(job.url).hostname
     matches = [route for route in routes if route.enabled and
                (route.host == apply_host or route.kind == "email" and route.host == offer_host)]
     if len(matches) > 1:
         raise MissingInformation("Multiple application routes match this offer; choose one in config.toml")
-    return matches[0] if matches else None
+    if matches:
+        return matches[0]
+    target = urlsplit(job.apply_url or job.url)
+    if (greenhouse_forms and target.hostname in {"job-boards.greenhouse.io", "job-boards.eu.greenhouse.io"}
+            and re.fullmatch(r"/[a-zA-Z0-9_-]+/jobs/\d+/?", target.path)):
+        return Route(name="Greenhouse hosted application", host=target.hostname, enabled=True, kind="browser",
+                     match_document_labels=True, form_selector="form:has(input#resume)", submit_selector="button[type=submit]",
+                     success_selector="text=/thank you for applying|your application has been received/i",
+                     fields={"#first_name": "profile.first_name", "#last_name": "profile.last_name",
+                             "#email": "profile.email"},
+                     files={"input#resume": "cv", "input#cover_letter": "motivation_letter"})
+    return None
 
 
 def field_value(reference: str, profile: Profile, job: Job, packet: Packet) -> str:
     if reference.startswith("answers."):
         value = profile.answers.get(reference.removeprefix("answers."), "")
+    elif reference in {"profile.first_name", "profile.last_name"}:
+        value = profile.answers.get(reference.removeprefix("profile."), "")
     elif reference in {"profile.full_name", "profile.email", "profile.phone", "profile.city"}:
         value = getattr(profile, reference.removeprefix("profile."))
     elif reference == "letter_text":
@@ -76,7 +96,7 @@ def validate_route(route: Route, profile: Profile, job: Job, packet: Packet):
         for reference in route.fields.values():
             field_value(reference, profile, job, packet)
         kinds = {item.kind for item in packet.attachments}
-        if not kinds <= set(route.files.values()):
+        if not route.match_document_labels and not kinds <= set(route.files.values()):
             raise MissingInformation("Browser route has no upload mapping for: " +
                                      ", ".join(sorted(kinds - set(route.files.values()))))
 
@@ -125,6 +145,35 @@ def send_email(route: Route, job: Job, profile: Profile, packet: Packet) -> str:
                 connection.close()
 
 
+async def upload_additional_files(form, route: Route, artifacts: dict):
+    remaining = set(artifacts) - set(route.files.values())
+    fields = form.locator("input[type=file]")
+    for field in await fields.all():
+        info = await field.evaluate("""el => ({
+            filled: el.files.length > 0, required: el.required || el.getAttribute('aria-required') === 'true',
+            name: el.name, label: el.getAttribute('aria-label') ||
+                Array.from(el.labels || [], label => label.innerText).join(' ')
+        })""")
+        if info["filled"]:
+            continue
+        label = normalized(info["label"] or info["name"]).strip()
+        words = re.sub(r"[^a-z0-9]+", " ", label).strip()
+        kinds = {kind for kind in set(DOCUMENT_HINTS) | remaining
+                 if any(term in words for term in [kind.replace("_", " "), *DOCUMENT_HINTS.get(kind, [])])}
+        if len(kinds) > 1:
+            raise MissingInformation(f"Ambiguous upload field: {label}. Configure an exact selector.")
+        kind = next(iter(kinds), words.replace(" ", "_")[:60])
+        if kind in remaining:
+            await field.set_input_files(artifacts[kind].path)
+            remaining.remove(kind)
+        elif info["required"]:
+            if not re.fullmatch(r"[a-z][a-z0-9_]{0,59}", kind) or kind in {"cv", "motivation_letter", "file"}:
+                raise MissingInformation(f"Required file field needs an explicit upload mapping: {label}")
+            raise RequiredUpload(kind)
+    if remaining:
+        raise MissingInformation("Form has no matching upload field for: " + ", ".join(sorted(remaining)))
+
+
 async def submit_browser(route: Route, job: Job, profile: Profile, packet: Packet) -> str:
     try:
         from playwright.async_api import async_playwright
@@ -159,6 +208,8 @@ async def submit_browser(route: Route, job: Job, profile: Profile, packet: Packe
                 if kind not in artifacts:
                     raise MissingInformation(f"Upload mapping requires unavailable document: {kind}")
                 await form.locator(selector).set_input_files(artifacts[kind].path)
+            if route.match_document_labels:
+                await upload_additional_files(form, route, artifacts)
             for selector, checked in route.checks.items():
                 await form.locator(selector).set_checked(checked)
             for selector, value in route.selects.items():

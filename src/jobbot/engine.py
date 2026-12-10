@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from datetime import timezone
 from pathlib import Path
@@ -8,7 +9,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .applications import DeliveryUncertain, route_for, submit, validate_route
+from .ai import ProviderError
+from .applications import DeliveryUncertain, RequiredUpload, route_for, submit, validate_route
 from .config import Workspace
 from .documents import MissingInformation, input_fingerprint, prepare_packet
 from .matching import match_job
@@ -26,6 +28,8 @@ class Engine:
         self.lock = asyncio.Lock()
 
     def live_issues(self) -> list[str]:
+        if self.store.setting("setup_draft") or not self.workspace.path(self.workspace.config.paths.profile).exists():
+            return ["finish profile setup in Telegram"]
         issues = self.workspace.profile().readiness(self.workspace.config.applications.require_phone)
         if not self.workspace.config.search.roles:
             issues.append("search.roles is empty")
@@ -39,11 +43,13 @@ class Engine:
 
     async def scan(self) -> dict[str, int]:
         async with self.lock:
+            if self.store.setting("setup_draft"):
+                return self.store.summary()
             workspace = self.workspace
             config = workspace.config
             async with httpx.AsyncClient(timeout=30, follow_redirects=False, verify=tls_context()) as client:
                 fetcher = Fetcher(client)
-                planner = Planner(config.ai, client)
+                planner = Planner(config.ai, client, self.store.writing_feedback())
                 for source in config.sources:
                     if not source.enabled:
                         continue
@@ -60,6 +66,15 @@ class Engine:
                                        limit=100000)
                 # Always process unseen offers ahead of already filtered offers.
                 rows = sorted(rows, key=lambda r: r["status"] != "new")
+                if config.search.prioritize_roles:
+                    profile = workspace.profile()
+                    def priority(row):
+                        match = match_job(Job.model_validate_json(row["payload"]), profile, config.search)
+                        return (not match.eligible, -match.score, row["status"] == "filtered")
+                    # Already prepared previews need no work outside auto mode.
+                    rows = [r for r in rows if r["status"] != "needs_input" and
+                            (r["status"] not in {"dry_run", "prepared"} or config.applications.mode == "auto")]
+                    rows.sort(key=priority)
                 for row in rows[:config.bot.max_jobs_per_scan]:
                     if row["status"] in {"prepared", "dry_run"} and row["packet"]:
                         if config.applications.mode == "auto" and not self.live_issues():
@@ -67,6 +82,8 @@ class Engine:
                                 self.store.transition(row["id"], "prepared", "Ready for automatic submission")
                             await self._apply(row["id"])
                         continue
+                    if planner.config.enabled and planner.calls >= planner.config.max_calls_per_scan:
+                        break
                     await self._prepare(row["id"], planner)
             return self.store.summary()
 
@@ -86,8 +103,16 @@ class Engine:
             if issues:
                 raise MissingInformation("; ".join(issues))
             plan = await planner.plan(job, profile, workspace.manifest())
+            route = route_for(job, workspace.config.routes, workspace.config.applications.greenhouse_forms)
+            required = set(json.loads(self.store.setting(f"required_uploads:{job_id}", "[]")))
+            if route and route.kind == "browser":
+                required.update(route.files.values())
+            plan.required_document_kinds = sorted((set(plan.required_document_kinds) | required)
+                                                  - {"cv", "motivation_letter"})
             packet = await asyncio.to_thread(prepare_packet, workspace, job_id, job, profile,
                                              workspace.manifest(), plan)
+            if self.store.get(job_id)["status"] in TERMINAL:
+                return
             status = "dry_run" if workspace.config.applications.mode == "dry_run" else "prepared"
             reason = f"Match {match.score:.0%}. " + "; ".join(match.reasons)
             if packet.warnings:
@@ -95,8 +120,8 @@ class Engine:
             self.store.transition(job_id, status, reason, packet=packet, score=match.score)
             if workspace.config.applications.mode == "auto" and not self.live_issues():
                 await self._apply(job_id)
-        except MissingInformation as exc:
-            self.store.transition(job_id, "needs_input", str(exc), score=match.score)
+        except (MissingInformation, ProviderError) as exc:
+            self.store.transition(job_id, "needs_input", str(exc).replace("/attach JOB_ID ", f"/attach {job_id} "), score=match.score)
         except Exception as exc:
             self.store.transition(job_id, "needs_input", f"Preparation failed ({type(exc).__name__}); "
                                   "check configuration, AI credentials, and LaTeX dependencies.", score=match.score)
@@ -109,7 +134,7 @@ class Engine:
             if row["status"] in TERMINAL:
                 raise ValueError(f"Cannot retry a {row['status']} application; reconcile uncertain results first")
             async with httpx.AsyncClient(timeout=30, verify=tls_context()) as client:
-                await self._prepare(job_id, Planner(self.workspace.config.ai, client))
+                await self._prepare(job_id, Planner(self.workspace.config.ai, client, self.store.writing_feedback()))
 
     async def apply(self, job_id: str):
         async with self.lock:
@@ -132,7 +157,7 @@ class Engine:
             if input_fingerprint(self.workspace, profile) != original_hash:
                 raise MissingInformation("Profile changed or document settings changed after preparation; "
                                          "run /retry ID to regenerate documents")
-            route = route_for(job, self.workspace.config.routes)
+            route = route_for(job, self.workspace.config.routes, self.workspace.config.applications.greenhouse_forms)
             if route is None:
                 raise MissingInformation("No application route configured for this employer. "
                                          "Add an email/browser route or apply manually.")
@@ -147,6 +172,20 @@ class Engine:
             return "Daily application limit reached, or another process already claimed this application"
         try:
             receipt = await submit(route, job, profile, packet)
+        except RequiredUpload as exc:
+            key = f"required_uploads:{job_id}"
+            required = set(json.loads(self.store.setting(key, "[]")))
+            required.add(exc.kind)
+            self.store.set_setting(key, json.dumps(sorted(required)))
+            doc = next((doc for doc in self.workspace.manifest().documents if doc.kind == exc.kind
+                        and doc.enabled and self.workspace.path(doc.path).is_file()), None)
+            if doc:
+                # The next scan rebuilds the packet with the catalogued file.
+                self.store.transition(job_id, "new", f"Preparing the newly requested {exc.kind}")
+            else:
+                self.store.transition(job_id, "needs_input",
+                    f"The employer form requires {exc.kind}. Upload it with caption /attach {job_id} {exc.kind}")
+            return self.store.get(job_id)["reason"]
         except DeliveryUncertain as exc:
             self.store.transition(job_id, "delivery_uncertain", str(exc), packet=packet)
             return str(exc)

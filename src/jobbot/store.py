@@ -26,6 +26,13 @@ class Store:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, message TEXT NOT NULL,
                 sent INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS event_files (
+                event_id INTEGER NOT NULL, position INTEGER NOT NULL, artifact TEXT NOT NULL,
+                sent INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(event_id, position)
+            );
+            CREATE TABLE IF NOT EXISTS feedback (
+                id INTEGER PRIMARY KEY, job_id TEXT NOT NULL, note TEXT NOT NULL, context TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
 
@@ -56,6 +63,12 @@ class Store:
                 "INSERT OR IGNORE INTO jobs(id,payload,created_at,updated_at) VALUES(?,?,?,?)",
                 (job_id, job.model_dump_json(), now, now),
             )
+            if existing:
+                row = self.get(job_id)
+                previous = Job.model_validate_json(row["payload"])
+                if row["status"] not in TERMINAL and previous.source == job.source and previous != job:
+                    self.db.execute("UPDATE jobs SET payload=?,status='new',score=0,reason='',packet=NULL,"
+                                    "updated_at=? WHERE id=?", (job.model_dump_json(), now, job_id))
             for url in urls:
                 self.db.execute("INSERT OR IGNORE INTO urls VALUES(?,?)", (url, job_id))
         return job_id
@@ -91,11 +104,33 @@ class Store:
                            f"ID: {job_id}\n{job.url}\n{reason}")
                 if attachments:
                     message += "\nAttachments: " + attachments
-                self.event(message, job_id)
+                if status == "submitted":
+                    message += f"\nWriting feedback for future applications: /feedback {job_id} your comments"
+                    if packet is None and row["packet"]:
+                        packet = Packet.model_validate_json(row["packet"])
+                if status != "filtered":
+                    event_id = self.event(message, job_id)
+                    if status == "submitted" and packet:
+                        self.db.executemany("INSERT INTO event_files(event_id,position,artifact) VALUES(?,?,?)",
+                                            [(event_id, i, a.model_dump_json()) for i, a in enumerate(packet.attachments)])
 
     def event(self, message: str, job_id: str | None = None):
-        self.db.execute("INSERT INTO events(job_id,message,created_at) VALUES(?,?,?)",
-                        (job_id, message, utcnow().isoformat()))
+        return self.db.execute("INSERT INTO events(job_id,message,created_at) VALUES(?,?,?)",
+                        (job_id, message, utcnow().isoformat())).lastrowid
+
+    def record_feedback(self, job_id: str, note: str):
+        row = self.get(job_id)
+        if not row or not row["packet"]:
+            raise ValueError("Choose a job with prepared documents from /jobs.")
+        packet = Packet.model_validate_json(row["packet"])
+        job = Job.model_validate_json(row["payload"])
+        context = f"{job.title} — {job.company}. Motivation: {packet.plan.motivation}. "
+        context += "Selected facts: " + ", ".join(packet.plan.fact_ids)
+        self.db.execute("INSERT INTO feedback(job_id,note,context) VALUES(?,?,?)", (job_id, note, context))
+
+    def writing_feedback(self):
+        rows = self.db.execute("SELECT note,context FROM feedback ORDER BY id DESC LIMIT 12")
+        return [f"{row['context']} Owner feedback: {row['note']}" for row in rows]
 
     def claim(self, job_id: str, limit: int, day_start: str) -> bool:
         """Reserve quota and persist intent before any irreversible network action."""

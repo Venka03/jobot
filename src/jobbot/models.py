@@ -109,6 +109,8 @@ class Job(Model):
     published_at: datetime | None = None
     expires_at: datetime | None = None
     remote: bool = False
+    workplace: str = ""
+    employment: str = ""
 
     @field_validator("url", "apply_url")
     @classmethod

@@ -4,9 +4,10 @@ import asyncio
 import html
 import ipaddress
 import json
+import re
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
@@ -80,7 +81,11 @@ class Fetcher:
                     data.extend(chunk)
                     if len(data) > 8_000_000:
                         raise ValueError("Job source response exceeds 8 MB")
-                return httpx.Response(response.status_code, headers=response.headers,
+                headers = response.headers.copy()
+                # aiter_bytes has already decoded compressed HTTP responses.
+                headers.pop("content-encoding", None)
+                headers.pop("content-length", None)
+                return httpx.Response(response.status_code, headers=headers,
                                       content=bytes(data), request=response.request)
         raise ValueError("Too many job source redirects")
 
@@ -154,10 +159,26 @@ def jsonld_jobs(document: str, page_url: str, source: SourceConfig) -> list[Job]
                     url=urljoin(page_url, item.get("url") or page_url),
                     description=plain(item.get("description", ""))[:60000],
                     published_at=date(item.get("datePosted")), expires_at=date(item.get("validThrough")),
+                    employment=" ".join(item["employmentType"]) if isinstance(item.get("employmentType"), list)
+                    else str(item.get("employmentType") or ""),
                     remote=item.get("jobLocationType") == "TELECOMMUTE",
                 ))
             except (ValueError, KeyError, TypeError):
                 continue
+    if len(result) == 1:
+        # A visible, explicitly labelled application link can point to the employer's hosted form.
+        targets = {urljoin(page_url, a["href"]) for a in soup.select("a[href]")
+                   if " ".join(a.stripped_strings).casefold() in
+                   {"apply", "apply now", "apply for this job", "jetzt bewerben", "postuler"}}
+        if len(targets) == 1:
+            target = targets.pop()
+            parts = urlsplit(target)
+            direct_job = ((parts.hostname in {"job-boards.greenhouse.io", "job-boards.eu.greenhouse.io"}
+                           and re.fullmatch(r"/[\w-]+/jobs/\d+/?", parts.path))
+                          or (parts.hostname in {"jobs.lever.co", "jobs.eu.lever.co"}
+                              and re.fullmatch(r"/[\w-]+/[0-9a-fA-F-]{36}(/apply)?/?", parts.path)))
+            if direct_job and parts.scheme == "https" and not parts.username and not parts.password:
+                result[0].apply_url = target
     return result
 
 
@@ -191,7 +212,43 @@ def rss_jobs(document: str, source: SourceConfig) -> list[Job]:
     return jobs
 
 
+async def regional_feed(source: SourceConfig, fetcher: Fetcher) -> list[Job]:
+    jobs = []
+    cursor = ""
+    for page in range(1, source.max_pages + 1):
+        if source.kind == "arbeitnow":
+            result = (await fetcher.get(f"https://www.arbeitnow.com/api/job-board-api?page={page}")).json()
+            for item in result["data"]:
+                jobs.append(Job(source=source.name, title=item["title"], company=item["company_name"],
+                                location=item["location"], url=item["url"], remote=bool(item.get("remote")),
+                                employment=" ".join(item.get("job_types") or []),
+                                description=plain(item["description"])[:60000],
+                                published_at=datetime.fromtimestamp(item["created_at"], timezone.utc)))
+            if not result.get("links", {}).get("next"):
+                break
+        else:
+            url = "https://himalayas.app/jobs/api?limit=20"
+            result = (await fetcher.get(url + ("&cursor=" + quote(cursor, safe="") if cursor else ""))).json()
+            for item in result["jobs"]:
+                regions = item.get("locationRestrictions", [])
+                location = ", ".join(regions) or ("Timezone restricted" if item.get("timezoneRestrictions")
+                                                  else "Worldwide")
+                jobs.append(Job(source=source.name, title=item["title"], company=item["companyName"],
+                                location=location, url=item["guid"], apply_url=item.get("applicationLink") or "",
+                                remote=True, employment=item.get("employmentType") or "",
+                                description=plain(item["description"])[:60000],
+                                published_at=datetime.fromtimestamp(item["pubDate"], timezone.utc),
+                                expires_at=datetime.fromtimestamp(item["expiryDate"], timezone.utc)
+                                if item.get("expiryDate") else None))
+            cursor = result.get("nextCursor")
+            if not cursor:
+                break
+    return jobs
+
+
 async def fetch_source(source: SourceConfig, fetcher: Fetcher) -> list[Job]:
+    if source.kind in {"arbeitnow", "himalayas"}:
+        return await regional_feed(source, fetcher)
     if source.kind == "greenhouse":
         board = quote(source.board, safe="")
         response = await fetcher.get(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true")
@@ -221,6 +278,8 @@ async def fetch_source(source: SourceConfig, fetcher: Fetcher) -> list[Job]:
                     company=source.company or source.board,
                     location=item.get("categories", {}).get("location", ""),
                     url=item["hostedUrl"], apply_url=item.get("applyUrl", ""),
+                    employment=item.get("categories", {}).get("commitment", ""),
+                    workplace=item.get("workplaceType") or "",
                     description=description[:60000], remote=item.get("workplaceType") == "remote",
                 ))
             if len(items) < 100:
