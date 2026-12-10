@@ -40,7 +40,13 @@ timeout_seconds = 60
 max_calls_per_scan = 10
 letter_language = "English"
 
-# Enable and configure specific sources below. Nothing is scraped until enabled.
+# LinkedIn vacancies indexed by TheirStack. Adding a local key activates these searches.
+[[sources]]
+name = "LinkedIn"
+kind = "linkedin"
+enabled = true
+
+# Enable and configure additional employer sources below.
 # Public ATS feeds do not require employer credentials to READ job offers.
 [[sources]]
 name = "example-greenhouse"

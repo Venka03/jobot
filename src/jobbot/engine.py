@@ -13,6 +13,7 @@ from .ai import ProviderError
 from .applications import DeliveryUncertain, RequiredUpload, route_for, submit, validate_route
 from .config import Workspace
 from .documents import MissingInformation, input_fingerprint, prepare_packet
+from .linkedin import LinkedInSearchError, discover_linkedin
 from .matching import match_job
 from .models import Job, Packet, utcnow
 from .network import tls_context
@@ -54,10 +55,15 @@ class Engine:
                     if not source.enabled:
                         continue
                     try:
+                        if source.kind == "linkedin":
+                            await discover_linkedin(source, config.search, self.store, client)
+                            continue
                         jobs = await fetch_source(source, fetcher)
                         # Persist ALL discovered offers. Work limits must not starve later pages.
                         for job in jobs:
                             self.store.add(job)
+                    except LinkedInSearchError as exc:
+                        self.store.event(str(exc))
                     except Exception as exc:
                         # Do not put token-bearing HTTP exception URLs in notifications.
                         self.store.event(f"Source '{source.name}' could not be read ({type(exc).__name__}). "

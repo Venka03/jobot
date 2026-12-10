@@ -74,7 +74,7 @@ class AIConfig(Model):
 
 class SourceConfig(Model):
     name: str
-    kind: Literal["greenhouse", "lever", "jsonld", "rss", "arbeitnow", "himalayas"]
+    kind: Literal["greenhouse", "lever", "jsonld", "rss", "arbeitnow", "himalayas", "linkedin"]
     enabled: bool = False
     board: str = ""
     lever_region: Literal["global", "eu"] = "global"
@@ -168,11 +168,17 @@ class Workspace:
             self.path(self.config.paths.documents).read_text(encoding="utf-8")
         )
 
+    def linkedin_status(self) -> str:
+        if not any(s.enabled and s.kind == "linkedin" for s in self.config.sources):
+            return "off"
+        return "enabled via TheirStack" if os.environ.get("THEIRSTACK_API_KEY", "").strip() else "waiting for THEIRSTACK_API_KEY"
+
     def readiness(self) -> list[str]:
         problems = self.profile().readiness(self.config.applications.require_phone)
         if not self.config.search.roles:
             problems.append("search.roles is empty")
-        if not any(source.enabled for source in self.config.sources):
+        if not any(source.enabled and (source.kind != "linkedin" or os.environ.get("THEIRSTACK_API_KEY", "").strip())
+                   for source in self.config.sources):
             problems.append("no job sources enabled")
         if not self.config.applications.greenhouse_forms and not any(route.enabled for route in self.config.routes):
             problems.append("no application routes enabled")

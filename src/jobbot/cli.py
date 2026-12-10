@@ -57,6 +57,7 @@ def doctor(workspace: Workspace) -> dict:
         "live_environment_enabled": os.environ.get("JOBBOT_LIVE") == "1",
         "telegram_token_configured": bool(os.environ.get("TELEGRAM_BOT_TOKEN")),
         "telegram_chat_configured": bool(os.environ.get("TELEGRAM_CHAT_ID")),
+        "linkedin_discovery": workspace.linkedin_status(),
         "ai_enabled": workspace.config.ai.enabled,
         "ai_provider": workspace.config.ai.provider if workspace.config.ai.enabled else "offline",
         "codex_cli": find_codex(),

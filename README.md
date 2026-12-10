@@ -85,6 +85,10 @@ After a confirmed submission, the bot reports the offer URL, employer, route res
 
 ## Job discovery and matching
 
+**LinkedIn positions.** The included `config.toml` enables a LinkedIn source backed by TheirStack. To activate it, add `THEIRSTACK_API_KEY=your_key` to the local `.env` and restart JobBot. Existing profiles work immediately. In Telegram, `/status` shows whether the key is configured; `/scan` runs discovery. Your LinkedIn profile URL and activity exports are used separately during onboarding. [Get a TheirStack API key](https://app.theirstack.com/settings/api)
+
+The source sends role phrases and location filters to TheirStack and searches remote and local preferences separately. Each scan requests up to **10 results total** across these searches. TheirStack charges API credits per result. JobBot resumes pagination after restarting and checks new discoveries after completing a search window. The feed covers LinkedIn postings in the provider’s index. Your employment filters, CV checks, application mode and daily submission cap apply as usual. Eligible postings with a supported employer route can proceed automatically. LinkedIn-only applications require manual submission through the posting link. [Provider API reference](https://api.theirstack.com/openapi)
+
 Enable sources in `config.toml`. Supported adapters:
 
 - **Greenhouse:** public job-board JSON, configured with a company board token.

@@ -220,6 +220,7 @@ class Bot:
             await self.telegram.send(
                 f"Mode: {self.engine.workspace.config.applications.mode}\n"
                 f"AI: {workspace.config.ai.provider if workspace.config.ai.enabled else 'offline'}\n"
+                f"LinkedIn discovery: {workspace.linkedin_status()}\n"
                 f"Work preferences: {locations or ', '.join(search.regions)}\n"
                 f"Roles: {', '.join(search.roles)}\nEmployment: {', '.join(search.employment_types) or 'any'}\n"
                 f"Applications: {self.store.summary()}\n"

@@ -36,6 +36,14 @@ class Store:
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
 
+        # Index older Greenhouse tracking URLs under the same identity as employer links in LinkedIn results.
+        if not self.setting("gh_src_aliases_indexed"):
+            with self.transaction():
+                aliases = self.db.execute("SELECT url,job_id FROM urls WHERE instr(lower(url), 'gh_src=') > 0").fetchall()
+                self.db.executemany("INSERT OR IGNORE INTO urls VALUES(?,?)",
+                                    [(canonical_url(row["url"]), row["job_id"]) for row in aliases])
+                self.set_setting("gh_src_aliases_indexed", "1")
+
     def close(self):
         self.db.close()
 
