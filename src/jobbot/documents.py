@@ -27,6 +27,9 @@ class MissingInformation(ValueError):
 
 
 def input_fingerprint(workspace: Workspace, profile: Profile) -> str:
+    # Browser-only answers never enter the tailoring prompt or the generated documents.
+    profile = profile.model_copy(update={"answers": {k: v for k, v in profile.answers.items()
+                                                     if not k.startswith("form_")}})
     digest = hashlib.sha256(profile.model_dump_json().encode())
     digest.update(workspace.manifest().model_dump_json().encode())
     digest.update(str(workspace.config.applications.model_dump()).encode())
@@ -124,7 +127,7 @@ def select_attachments(workspace: Workspace, manifest: DocumentManifest,
 
 
 def prepare_packet(workspace: Workspace, job_id: str, job: Job, profile: Profile,
-                   manifest: DocumentManifest, plan: TailoringPlan) -> Packet:
+                   manifest: DocumentManifest, plan: TailoringPlan, *, manual=False) -> Packet:
     issues = profile.readiness(workspace.config.applications.require_phone)
     issues.extend(plan.missing_information)
     if issues:
@@ -133,6 +136,15 @@ def prepare_packet(workspace: Workspace, job_id: str, job: Job, profile: Profile
     if not plan.fact_ids or not set(plan.fact_ids) <= facts_by_id.keys():
         raise MissingInformation("Selected CV facts are missing or unverified")
     required = set(plan.required_document_kinds + workspace.config.applications.required_document_kinds)
+    warnings = []
+    if manual:
+        required |= {d.kind for d in manifest.documents if d.required or d.always_attach}
+        available = [d for d in manifest.documents if d.enabled and workspace.path(d.path).is_file()]
+        missing = required - {"cv", "motivation_letter"} - {d.kind for d in available}
+        if missing:
+            warnings.append("Attach these missing documents yourself before submitting: " + ", ".join(sorted(missing)))
+        required -= missing
+        manifest = DocumentManifest(documents=available)
     extra = select_attachments(workspace, manifest, required)
     # Separate versions preserve the exact documents used for previous attempts.
     version = utcnow().strftime("%Y%m%dT%H%M%S%f")
@@ -152,7 +164,6 @@ def prepare_packet(workspace: Workspace, job_id: str, job: Job, profile: Profile
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(asset, destination)
     content = template.read_text(encoding="utf-8")
-    warnings = []
     groups: dict[str, list[str]] = OrderedDict()
     for fact_id in plan.fact_ids:
         fact = facts_by_id[fact_id]
@@ -172,7 +183,7 @@ def prepare_packet(workspace: Workspace, job_id: str, job: Job, profile: Profile
     cv_source.write_text(content, encoding="utf-8")
     cv = directory / "cv.pdf"
     original = workspace.config.paths.original_cv_pdf
-    if original and plan.fact_ids == list(facts_by_id):
+    if original and plan.fact_ids == list(facts_by_id) and not any(k.startswith("reply_") for k in facts_by_id):
         shutil.copyfile(workspace.path(original), cv)
         warnings.append("Used your approved original PDF; the selected CV facts and their order are unchanged.")
     elif compile_latex(cv_source, workspace.config.applications.pdf_engine):
@@ -210,7 +221,7 @@ def prepare_packet(workspace: Workspace, job_id: str, job: Job, profile: Profile
             raise MissingInformation("Attachment kind conflicts with a generated document")
         shutil.copyfile(original, target)
         attachments.append(Artifact.from_file(kind, target))
-    packet = Packet(directory=str(directory), attachments=attachments, plan=plan,
+    packet = Packet(directory=str(directory), attachments=attachments, plan=plan, manual_only=manual,
                     letter_text=letter_text, warnings=warnings)
     (directory / "packet.json").write_text(packet.model_dump_json(indent=2), encoding="utf-8")
     (directory / "job.json").write_text(job.model_dump_json(indent=2), encoding="utf-8")

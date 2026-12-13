@@ -15,6 +15,7 @@ from .models import DocumentManifest, Model, Profile
 
 
 class BotConfig(Model):
+    daily_report_hour: int | None = Field(default=None, ge=0, le=23)
     poll_interval_seconds: int = Field(default=3600, ge=60)
     max_applications_per_day: int = Field(default=5, ge=1)
     max_jobs_per_scan: int = Field(default=100, ge=1, le=1000)
@@ -45,6 +46,7 @@ class SearchConfig(Model):
     work_preferences: list[WorkPreference] = Field(default_factory=list)
     employment_types: list[str] = Field(default_factory=list)
     prioritize_roles: bool = False
+    match_responsibilities: bool = False
     excluded_roles: list[str] = Field(default_factory=list)
     regions: list[str] = Field(default_factory=lambda: ["Zurich", "Zürich", "Zuerich"])
     roles: list[str] = Field(default_factory=list)
@@ -58,6 +60,7 @@ class SearchConfig(Model):
 
 class ApplicationsConfig(Model):
     greenhouse_forms: bool = False
+    adaptive_forms: bool = False
     mode: Literal["dry_run", "review", "auto"] = "dry_run"
     require_phone: bool = False
     pdf_engine: Literal["auto", "pdflatex", "tectonic", "reportlab"] = "auto"
@@ -74,9 +77,11 @@ class AIConfig(Model):
 
 class SourceConfig(Model):
     name: str
-    kind: Literal["greenhouse", "lever", "jsonld", "rss", "arbeitnow", "himalayas", "linkedin"]
+    kind: Literal["greenhouse", "lever", "jsonld", "rss", "arbeitnow", "himalayas", "linkedin",
+                  "personio", "bmw", "siemens", "mtu", "allianz", "sap"]
     enabled: bool = False
     board: str = ""
+    employer_boards: bool = False
     lever_region: Literal["global", "eu"] = "global"
     url: str = ""
     link_selector: str = ""
@@ -96,6 +101,7 @@ class Route(Model):
     success_selector: str = ""
     success_url_contains: str = ""
     headless: bool = True
+    adaptive: bool = False
     match_document_labels: bool = False
     fields: dict[str, str] = Field(default_factory=dict)
     files: dict[str, str] = Field(default_factory=dict)
@@ -180,7 +186,8 @@ class Workspace:
         if not any(source.enabled and (source.kind != "linkedin" or os.environ.get("THEIRSTACK_API_KEY", "").strip())
                    for source in self.config.sources):
             problems.append("no job sources enabled")
-        if not self.config.applications.greenhouse_forms and not any(route.enabled for route in self.config.routes):
+        if not (self.config.applications.greenhouse_forms or self.config.applications.adaptive_forms
+                or any(route.enabled for route in self.config.routes)):
             problems.append("no application routes enabled")
         return problems
 

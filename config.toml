@@ -1,4 +1,5 @@
 [bot]
+daily_report_hour = 20
 poll_interval_seconds = 3600
 max_applications_per_day = 5
 max_jobs_per_scan = 100
@@ -12,6 +13,7 @@ database = "data/jobbot.sqlite3"
 output = "output"
 
 [search]
+match_responsibilities = true
 regions = ["Zurich", "Zürich", "Zuerich"]
 # Fill these later. An empty roles list prevents LIVE applications.
 roles = []
@@ -27,6 +29,8 @@ max_age_days = 30
 # dry_run: prepare only; review: prepare then /apply ID; auto: submit eligible jobs.
 # Live submissions also require JOBBOT_LIVE=1 in the process environment.
 mode = "dry_run"
+# Recognize hosted applications and employer form links supplied in Telegram.
+adaptive_forms = true
 require_phone = false
 # auto: pdflatex or tectonic if installed, otherwise a plain PDF fallback.
 # reportlab: always generate plain PDFs as well as the tailored .tex source.
@@ -44,6 +48,69 @@ letter_language = "English"
 [[sources]]
 name = "LinkedIn"
 kind = "linkedin"
+enabled = true
+employer_boards = true
+
+# Public company career sites. JobBot rotates bounded queries using your saved search.
+[[sources]]
+name = "Siemens Careers"
+kind = "siemens"
+enabled = true
+max_pages = 4
+
+[[sources]]
+name = "BMW Group Careers"
+kind = "bmw"
+enabled = true
+max_pages = 8
+
+[[sources]]
+name = "SAP Careers"
+kind = "sap"
+company = "SAP"
+enabled = true
+max_pages = 5
+
+[[sources]]
+name = "MTU Careers"
+kind = "mtu"
+company = "MTU Aero Engines"
+enabled = true
+max_pages = 5
+
+[[sources]]
+name = "Allianz Careers"
+kind = "allianz"
+company = "Allianz"
+enabled = true
+max_pages = 5
+
+[[sources]]
+name = "Celonis"
+kind = "greenhouse"
+company = "Celonis"
+board = "celonis"
+enabled = true
+
+[[sources]]
+name = "Isar Aerospace"
+company = "Isar Aerospace"
+kind = "greenhouse"
+board = "isaraerospace"
+enabled = true
+
+[[sources]]
+name = "revel8"
+company = "revel8"
+kind = "personio"
+board = "revel8"
+enabled = true
+
+[[sources]]
+name = "ImFusion"
+company = "ImFusion"
+kind = "personio"
+board = "imfusion"
 enabled = true
 
 # Enable and configure additional employer sources below.

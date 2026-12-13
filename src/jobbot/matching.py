@@ -4,7 +4,9 @@ import re
 from datetime import timedelta
 
 from .config import SearchConfig
+from .languages import language_mismatch
 from .models import Job, Match, Profile, as_utc, normalized, utcnow
+from .titles import duty_match, role_rank
 
 
 def contains(text: str, phrase: str) -> bool:
@@ -12,13 +14,20 @@ def contains(text: str, phrase: str) -> bool:
 
 
 EMPLOYMENT = {
-    "internship": ("intern", "internship", "praktikum", "praktikant", "internship programme"),
-    "working student": ("working student", "werkstudent", "werkstudentin", "werkstudenten"),
+    "internship": ("intern", "internship", "praktikum", "praktikant", "praktikantin",
+                   "praktikanten", "pflichtpraktikum", "fachpraktikum", "praxissemester"),
+    "working student": ("working student", "workingstudent", "werkstudent", "werkstudentin",
+                        "werkstudenten", "werkstudentinnen", "werkstudierende", "werkstudierender",
+                        "werkstudententätigkeit", "studentische hilfskraft"),
     "full time": ("full time", "fulltime", "vollzeit", "100%"),
     "part time": ("part time", "parttime", "teilzeit"),
     "contract": ("contract", "contractor", "freelance", "befristet"),
 }
 REGION_ALIASES = (("Zürich", "Zurich", "Zuerich"), ("Munich", "München", "Muenchen"))
+_EMPLOYMENT_PATTERNS = {
+    kind: re.compile(r"(?<!\w)(?:" + "|".join(re.escape(normalized(t)) for t in terms) + r")(?!\w)")
+    for kind, terms in EMPLOYMENT.items()
+}
 
 
 def region_matches(location: str, region: str) -> bool:
@@ -28,10 +37,10 @@ def region_matches(location: str, region: str) -> bool:
 
 
 def employment_types(job: Job) -> set[str]:
-    text = (job.title + " " + job.employment).replace("-", " ").replace("_", " ")
     def detect(value):
-        return {kind for kind, terms in EMPLOYMENT.items() if any(contains(value, term) for term in terms)}
-    kinds = detect(text) or detect(job.description.replace("-", " "))
+        text = re.sub(r"[\s_–—-]+", " ", normalized(value))
+        return {kind for kind, pattern in _EMPLOYMENT_PATTERNS.items() if pattern.search(text)}
+    kinds = detect(job.title + " " + job.employment) or detect(job.description)
     student = kinds & {"internship", "working student"}
     return student or kinds
 
@@ -77,7 +86,7 @@ def match_job(job: Job, profile: Profile, prefs: SearchConfig) -> Match:
         failures.append("offer is older than the configured limit")
     if prefs.employment_types and not employment_types(job).intersection(prefs.employment_types):
         failures.append("employment type does not match")
-    if any(contains(job.title, role) for role in prefs.excluded_roles):
+    if prefs.excluded_roles and role_rank(job.title, prefs.excluded_roles) is not None:
         failures.append("excluded role")
     location_rank = work_rank(job, prefs)
     if prefs.work_preferences:
@@ -90,9 +99,17 @@ def match_job(job: Job, profile: Profile, prefs: SearchConfig) -> Match:
         failures.append("excluded company")
     if any(contains(job.text, term) for term in prefs.exclude_keywords):
         failures.append("excluded keyword")
-    role_match = any(contains(job.title, role) for role in prefs.roles)
+    role_index = role_rank(job.title, prefs.roles)
+    duties = None
+    if prefs.match_responsibilities and not failures and prefs.roles and role_index is None:
+        duties = duty_match(job.title, job.description, prefs.roles, prefs.excluded_roles, profile.facts)
+        if duties:
+            role_index = duties[0]
+    role_match = role_index is not None
     if prefs.roles and not role_match:
         failures.append("title does not match configured roles")
+    if not failures and (reason := language_mismatch(job, profile)):
+        failures.append(reason)
     if failures:
         return Match(eligible=False, score=0, reasons=failures)
 
@@ -102,13 +119,15 @@ def match_job(job: Job, profile: Profile, prefs: SearchConfig) -> Match:
     overlap = len(hits) / len(terms) if terms else 0
     score = round(min(1, (0.65 if role_match else 0.25) + 0.35 * overlap), 3)
     reasons = [f"region: {job.location}"]
-    if prefs.prioritize_roles and role_match:
-        role_index = next(i for i, role in enumerate(prefs.roles) if contains(job.title, role))
+    if prefs.prioritize_roles and role_index is not None:
         role_weight = 1 - role_index / len(prefs.roles)
         place_weight = 1 - location_rank / max(1, len(prefs.work_preferences))
         score = round(0.65 * score + 0.22 * role_weight + 0.13 * place_weight, 3)
         reasons.append(f"role priority {role_index + 1}, location priority {location_rank + 1}")
-    if role_match:
+    if duties:
+        score = round(score * 0.87, 3)
+        reasons.append(f"matching duties for {duties[1]} with verified skills {', '.join(duties[2])}")
+    elif role_match:
         reasons.append("matching role title")
     if hits:
         reasons.append("matching terms: " + ", ".join(hits))

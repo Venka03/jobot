@@ -1,4 +1,5 @@
 import json
+import re
 
 import httpx
 import pytest
@@ -60,6 +61,32 @@ def test_queries_for_student_internships_and_remote_locations():
     assert local["job_title_pattern_or"][0] == r"C\+\+"
 
 
+def test_indexed_ai_patterns_keep_end_anchors_at_the_end():
+    prefs = SearchConfig(roles=["AI Engineer", "AI Engineering"], employment_types=["working student"])
+    patterns = search_filters(prefs)[0]["job_title_pattern_or"]
+    assert len(patterns) == len(set(patterns))
+    assert all("$" not in pattern[:-1] for pattern in patterns)
+    for title in ("Working Student AI", "Werkstudent KI", "Working Student Agentic AI Engineering"):
+        assert any(re.search(pattern, title, re.I) for pattern in patterns)
+    assert not any(re.search(pattern, "Working Student AI Marketing", re.I) for pattern in patterns)
+
+
+@pytest.mark.parametrize("status,expected", [(422, "E-013"), (503, "retry")])
+async def test_http_diagnostic_excludes_private_response(store, monkeypatch, status, expected):
+    monkeypatch.setenv("THEIRSTACK_API_KEY", "example-key")
+
+    def handler(request):
+        return httpx.Response(status, json={"error": {"code": "E-013", "description": "private query"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(LinkedInSearchError) as error:
+            await discover_linkedin(SOURCE, SearchConfig(roles=["AI Engineer"]), store, client)
+    message = str(error.value)
+    assert f"HTTP {status}" in message and expected in message
+    assert "private query" not in message and "example-key" not in message
+    assert not store.setting("linkedin_search:LinkedIn:local:titles")
+
+
 async def test_paginated_scan_retries_same_window_after_error(store, monkeypatch):
     monkeypatch.setenv("THEIRSTACK_API_KEY", "example-key")
     prefs = SearchConfig(roles=["Engineer"])
@@ -86,6 +113,32 @@ async def test_paginated_scan_retries_same_window_after_error(store, monkeypatch
     assert [r["offset"] for r in calls] == [0, 10, 10, 0]
     assert calls[2] == calls[1]
     assert calls[3]["discovered_at_gte"] == calls[0]["discovered_at_lte"]
+
+
+async def test_timeout_keeps_checkpoint_and_allows_remote_searches(store, monkeypatch):
+    monkeypatch.setenv("THEIRSTACK_API_KEY", "example-key")
+    prefs = SearchConfig(roles=["Engineer"], employment_types=["internship"],
+                         work_preferences=[{"mode": "local", "region": "Munich"},
+                                           {"mode": "remote", "region": "Germany"}])
+    calls = []
+
+    async def handler(request):
+        assert request.extensions["timeout"]["read"] == 60
+        calls.append(json.loads(request.content))
+        if len(calls) == 6:
+            raise httpx.ReadTimeout("private provider details", request=request)
+        rows = [listing()] if len(calls) == 8 else []
+        return httpx.Response(200, json={"data": rows})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await discover_linkedin(SOURCE, prefs, store, client)
+        with pytest.raises(LinkedInSearchError, match="local internships") as error:
+            await discover_linkedin(SOURCE, prefs, store, client)
+        assert "private provider details" not in str(error.value)
+        assert len(calls) == 8 and store.summary() == {"new": 1}
+        await discover_linkedin(SOURCE, prefs, store, client)
+    assert calls[9]["discovered_at_gte"] == calls[1]["discovered_at_lte"]
+    assert calls[11]["discovered_at_gte"] == calls[7]["discovered_at_lte"]
 
 
 async def test_scan_entry_point_with_and_without_key(workspace, store, monkeypatch):

@@ -9,7 +9,7 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -17,8 +17,46 @@ from bs4 import BeautifulSoup
 
 from .config import SourceConfig
 from .models import Job, require_https
+from .titles import role_terms
 
 USER_AGENT = "ZurichJobBot/0.1 (personal job search)"
+
+
+def extra_city_searches(sources: list[SourceConfig], roles: list[str], cycle: int) -> list[SourceConfig]:
+    """Rotate plain-text variants on setup-generated jobs.ch feeds without multiplying every scan."""
+    cities = {}
+    existing = {}
+    for source in sources:
+        if source.kind != "jsonld" or not source.url.startswith("https://www.jobs.ch/en/vacancies/?"):
+            continue
+        query = parse_qs(urlsplit(source.url).query)
+        if set(query) != {"location", "term"}:
+            continue
+        city, term = query["location"][0], query["term"][0]
+        if source.name != f"jobs.ch {city} {term}":
+            continue
+        existing.setdefault(city, set()).add(term.casefold())
+        if source.enabled:
+            cities[city] = source
+
+    # Check the engineer/engineering pairs first, then rotate through the wider families.
+    terms = {}
+    for role in roles:
+        variants = role_terms(role)
+        if len(variants) > 1 and role.lower().endswith((" engineer", " engineering")):
+            terms.setdefault(variants[1].casefold(), variants[1])
+    for role in roles:
+        for term in role_terms(role):
+            terms.setdefault(term.casefold(), term)
+    extra = []
+    for city, source in cities.items():
+        missing = [term for key, term in terms.items() if key not in existing[city]]
+        for i in range(min(3, len(missing))):
+            term = missing[(cycle * 3 + i) % len(missing)]
+            query = urlencode({"location": city, "term": term})
+            extra.append(source.model_copy(update={"name": f"jobs.ch {city} {term}",
+                                                   "url": "https://www.jobs.ch/en/vacancies/?" + query}))
+    return extra
 
 
 def plain(value: str) -> str:

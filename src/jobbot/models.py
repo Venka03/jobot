@@ -5,6 +5,7 @@ import re
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -105,6 +106,7 @@ class Job(Model):
     location: str
     url: str
     apply_url: str = ""
+    easy_apply: bool = False
     description: str
     published_at: datetime | None = None
     expires_at: datetime | None = None
@@ -132,6 +134,13 @@ class Match(Model):
     reasons: list[str]
 
 
+class InputRequest(Model):
+    kind: Literal["question", "field", "upload", "manual", "link"]
+    question: str
+    reference: str = ""
+    choices: list[str] = Field(default_factory=list)
+
+
 class TailoringPlan(Model):
     fact_ids: list[str]
     motivation: str = Field(max_length=1000)
@@ -150,6 +159,8 @@ class Artifact(Model):
 
 
 class Packet(Model):
+    manual_only: bool = False
+    inline_letter: bool = False
     directory: str
     attachments: list[Artifact]
     plan: TailoringPlan

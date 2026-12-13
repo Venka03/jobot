@@ -16,9 +16,9 @@ from .models import Document, DocumentManifest, Fact, Profile
 PROMPTS = {
     "files": "Send your CV as a .tex file, PDF, or both. Caption the CV PDF cv. You can also send supporting "
              "documents with a caption such as degree_certificate, transcript or references. Send /done when ready. A LaTeX template with %%JOBBOT_CONTENT%% keeps your layout; other CVs use a tailored layout.",
-    "pdf": "May I send your original CV PDF when the selected facts and their order are unchanged? "
-           "Choose original to approve the entire uploaded PDF for those applications, or tailor to always "
-           "generate a CV from the facts you verify.",
+    "pdf": "Which CV should I send? Reply with one word.\n\n"
+           "original — Approve your entire uploaded PDF when the selected facts and their order are unchanged.\n\n"
+           "tailor — Always generate a CV from your verified facts.",
     "linkedin": "Optionally send your LinkedIn /in/ profile URL, paste skills, posts or events, or upload selected "
                 "Skills.csv, Shares.csv, Events.csv, Positions.csv or Education.csv exports. The URL is included "
                 "in your CV contact links. The supplied activity helps suggest roles. Send /done or /skip.",
@@ -35,9 +35,21 @@ PROMPTS = {
     "boards": "Regional discovery includes jobs.ch city searches, Arbeitnow and, for remote preferences, Himalayas. "
               "Send /done to add the Qube Research & Technologies and Digital Asset employer boards, or send "
               "your own list as greenhouse BOARD or lever BOARD, one per line. Send regional to use just the "
-              "regional sources and your existing configured feeds.",
-    "mode": "Choose auto to submit eligible applications through supported Greenhouse forms and your enabled employer routes, review for /apply "
+              "location-based sources and your existing configured feeds.",
+    "mode": "Choose auto to submit eligible applications through supported employer forms and your enabled routes, review for /apply "
             "approval, or dry_run for previews. Live delivery also requires JOBBOT_LIVE=1 on this computer.",
+}
+
+REPLY_WORDS = {
+    PROMPTS["files"]: ("cv", "degree_certificate", "transcript", "references"),
+    PROMPTS["pdf"]: ("original", "tailor"),
+    PROMPTS["ai"]: ("chatgpt", "api", "offline"),
+    PROMPTS["contact"]: ("Given name | Family name | email | city | phone", "Full name | email"),
+    PROMPTS["employment"]: ("internship", "working student", "full time", "part time", "contract", "any"),
+    PROMPTS["work"]: ("local Zurich", "hybrid Munich", "remote Worldwide", "local", "onsite", "hybrid",
+                      "remote", "default"),
+    PROMPTS["boards"]: ("greenhouse BOARD", "lever BOARD", "regional"),
+    PROMPTS["mode"]: ("auto", "review", "dry_run"),
 }
 
 TEMPLATE = r"""\documentclass[11pt,a4paper]{article}

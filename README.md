@@ -1,6 +1,6 @@
 # Zurich JobBot
 
-A private Telegram bot that discovers job offers, matches configured preferences and verified CV facts, prepares a tailored CV and motivation letter, and submits applications through configured email or browser routes. Zurich is the initial search region. Personal details, sources, and credentials are placeholders.
+A private Telegram bot that discovers job offers, matches configured preferences and verified CV facts, prepares a tailored CV and motivation letter, and submits applications through configured email or browser routes. Zurich is the initial search region. Personal details and credentials are placeholders. Several public employer feeds are enabled.
 
 **Nothing is sent in the default configuration.** The offline demo works without Telegram, an AI key, or a job-site account. This process must remain running to search on schedule.
 
@@ -27,7 +27,7 @@ For ChatGPT tailoring, JobBot looks for the native Codex CLI on PATH. On macOS i
 4. Select `chatgpt`, `api` or `offline`. With either online choice, the analysis sends extracted CV text and the selected activity to the provider. Review the proposed factual statements, accept them by number, or supply replacements. For a scanned PDF, the LaTeX source or manually entered facts supply the text. Enter your contact details when prompted.
 5. Rank suggested titles and add your own. For example, a mathematics profile can explore quantitative finance, software engineering, research and insurance. Select employment types and rank work arrangements separately. A list containing `hybrid Munich` and `remote Worldwide` matches Munich hybrid roles and explicitly worldwide remote roles. Country-restricted remote listings need a matching regional preference. The default is `local Zurich`.
 6. Choose employer boards alongside the regional search. The proposed boards are Qube Research & Technologies and Digital Asset. You can enter different Greenhouse or Lever boards. Regional discovery searches jobs.ch by city and role, reads Arbeitnow, and adds Himalayas for remote preferences. Each scan has bounded coverage and depends on what the sources publish.
-7. Select `dry_run`, `review` or `auto`. Finishing setup starts scanning. For live applications, also set `JOBBOT_LIVE=1` in the launch environment or local `.env` and restart the process. Submission supports standard Greenhouse hosted forms and email or browser routes you configure. A listing on an aggregator can require a separate employer route. Unsupported forms, missing answers and access challenges appear in Telegram for follow-up.
+7. Select `dry_run`, `review` or `auto`. Finishing setup starts scanning. For live applications, also set `JOBBOT_LIVE=1` in the launch environment or local `.env` and restart the process. JobBot can identify supported employer forms and use your configured email and browser routes. Unsupported forms, missing answers and access challenges appear in Telegram for follow-up.
 
 Setup resumes after a restart. Use `/setup` to replace the active profile and preferences, or `/cancel` to discard an unfinished setup. Chat-generated settings are stored in `personal/jobbot-setup.json`; its paths point to the active profile, template and attachment manifest. The bot merges those settings with `config.toml` on startup. Configured employer sources and routes remain available.
 
@@ -73,6 +73,8 @@ Only that private chat is accepted; groups and other users are ignored. Updates 
 | `/status` | Setup gaps, search region, operating mode, and totals |
 | `/scan` | Search now |
 | `/jobs`, `/show ID` | Job IDs, offer links, scores, and states |
+| `/pending`, `/pending ID` | Browse matching jobs waiting for input or open one directly |
+| `/roles` | See your saved priority order and examples of equivalent job titles |
 | `/documents ID` | Download the exact prepared attachments |
 | `/apply ID` | Submit a prepared packet when live mode is enabled |
 | `/retry ID` | Rebuild documents after fixing missing facts/files |
@@ -83,14 +85,34 @@ Only that private chat is accepted; groups and other users are ignored. Updates 
 
 After a confirmed submission, the bot reports the offer URL, employer, route result/receipt, and every attached filename. Email status means the SMTP server accepted the message for delivery; it does not prove receipt by the recruiter. In dry run the message says `DRY_RUN`, not `SUBMITTED`. Telegram notifications are persisted and retried independently of applications, so a Telegram outage does not resubmit an application. An interrupted notification may be delivered twice.
 
+### Answering application questions
+
+JobBot shows one matching position at a time. While it waits, scans and other eligible applications continue in the background. Automatic messages and receipts wait until you respond. You can still use commands. The open question and deferred jobs survive a restart.
+
+- **Provide data** opens the question. Reply in plain text, pick a form option, upload the requested document or choose a saved file. JobBot rechecks the selected application and asks for any remaining details. Live auto mode submits through supported routes. Review mode waits for `/apply ID` and dry run produces a preview.
+- **Do later** keeps the position in `/pending` until you reopen it. Opening another position also defers the current one.
+- **Reject** excludes the position from future scans.
+
+JobBot saves ordinary answers in your local profile for reuse. Answering a shared form question rechecks other active applications waiting for that exact employer field, including its type and choices. In live auto mode this can submit multiple applications. Deferred positions, one-job replies, job-specific consent and conflicting local answers stay separate. Online tailoring receives those answers. For a one-off answer, type `only: I have not applied to this employer in the last six months.` For an exact verified CV statement, type `fact: I used Codex to debug Python applications.` Use your own accurate wording. For automatically detected browser questions, reusable answers are tied to the same employer, site and field. A job that requires manual submission shows its link and how to retrieve the prepared documents.
+
+**Experience questions.** JobBot compares open-ended skill questions with verified CV statements and previous replies. It reuses clear paraphrases locally. With AI enabled, it can also review unanswered experience questions in one additional batch during planning, within the scan's AI budget. The model selects supporting statements by index. For example, a project description about refining LLM prompts can establish familiarity with prompt engineering without claiming experience with a particular agent framework.
+
+On adaptive employer forms, JobBot can fill matching required text fields with the original wording of a saved experience reply or verified fact. A separate AI review of unfamiliar experience fields can run once per form attempt. Employer-specific field answers take precedence. One-job replies stay scoped to that job. JobBot asks about unsupported requirements, and this feature does not infer salary, availability, consent or work authorization. Automatic reuse never adds CV facts.
+
 ## Job discovery and matching
 
 **LinkedIn positions.** The included `config.toml` enables a LinkedIn source backed by TheirStack. To activate it, add `THEIRSTACK_API_KEY=your_key` to the local `.env` and restart JobBot. Existing profiles work immediately. In Telegram, `/status` shows whether the key is configured; `/scan` runs discovery. Your LinkedIn profile URL and activity exports are used separately during onboarding. [Get a TheirStack API key](https://app.theirstack.com/settings/api)
 
-The source sends role phrases and location filters to TheirStack and searches remote and local preferences separately. Each scan requests up to **10 results total** across these searches. TheirStack charges API credits per result. JobBot resumes pagination after restarting and checks new discoveries after completing a search window. The feed covers LinkedIn postings in the provider’s index. Your employment filters, CV checks, application mode and daily submission cap apply as usual. Eligible postings with a supported employer route can proceed automatically. LinkedIn-only applications require manual submission through the posting link. [Provider API reference](https://api.theirstack.com/openapi)
+The source sends role and location filters to TheirStack and searches remote and local preferences separately. With `employer_boards = true`, the provider query also includes Greenhouse, Lever, Ashby and Personio within the same **10 results total per scan**. TheirStack charges API credits per result. Changing the filters starts a fresh search window. JobBot resumes pagination after restarting. The feed covers only postings in the provider’s index. [Provider API reference](https://theirstack.com/en/docs/api-reference/jobs/search_jobs_v1)
 
-Enable sources in `config.toml`. Supported adapters:
+The same provider budget can include individual postings indexed for Bosch (SmartRecruiters), Infineon, Microsoft, NVIDIA and Airbus (Workday). Provider coverage varies. These are assisted applications. JobBot does not automate account sign-in.
 
+The included configuration also enables Siemens, BMW Group, SAP, MTU Aero Engines, Allianz, Celonis, Isar Aerospace, revel8 and ImFusion independently of TheirStack. These public feeds work with existing profiles. Set `enabled = false` on any source to turn it off. Company searches use the saved location and job preferences. Sources include
+
+- **Siemens Careers** (`siemens`) rotates city and employment searches on the public jobs site.
+- **BMW Group Careers** (`bmw`) filters the public sitemap by city and title and rotates a limited number of job pages each scan.
+- **SAP, MTU and Allianz** (`sap`, `mtu`, `allianz`) rotate public sitemap entries, then read the job description and location from the employer page. The per-scan page budget limits coverage.
+- **Personio** (`personio`) reads a company’s public XML board. Use the subdomain as `board` and the employer’s name as `company`.
 - **Greenhouse:** public job-board JSON, configured with a company board token.
 - **Lever:** public postings JSON, configured with a company site name and global/EU region; pagination is supported.
 - **JSON-LD:** `JobPosting` structured data from a career page. Optionally follow job links selected by `link_selector`.
@@ -98,11 +120,42 @@ Enable sources in `config.toml`. Supported adapters:
 
 These sources require configuration; the project does not claim to search every job board. There is no universal public index of every Zurich vacancy. A site that requires JavaScript to expose offers needs its own discovery adapter or an accessible feed. Scraping checks `robots.txt`, waits between requests, validates redirects, and limits page sizes. Blocked or inaccessible sources produce an error notification. It does not bypass access controls.
 
+With `search.match_responsibilities = true`, a related title such as Digital Transformation, Engineering Automation or Simulation Development can also qualify when the description contains a relevant task for a selected role and a technology in the verified profile. This is a local keyword check. These matches receive a lower score and still go through the location, language, employment, exclusion and qualification checks. Use `/show ID` to see the reason. When role prioritization is on, JobBot records failed screening results in bulk. The per-scan job limit applies to further processing.
+
 Set `search.roles` to title phrases you want. Matching applies the region aliases, role phrases, excluded terms/employers, publication age when supplied, expiration, and verified skill tags. The score is an explainable keyword ranking, **not a guarantee of qualification**. Zurich matching is based on location text, not a geographic radius. Add nearby towns explicitly to `regions`. Remote inclusion is opt-in and does not establish eligibility to work remotely from Switzerland. Original publication dates are not invented from an ATS update timestamp. An offer without a publication date counts as new on first discovery. A revision from the same feed refreshes an unsent job and invalidates its old packet. URLs are normalized and stored so the same offer is not submitted twice, including when its offer and application URLs appear in different sources.
+
+### Job title variants
+
+JobBot expands the roles in your saved search when it reads them. Use `/roles` to see examples. You can keep your existing setup. The first matching role determines priority, so adding a synonym never changes the number of priority slots. Excluded titles use the same matching rules.
+
+An `Engineer` ending also matches `Engineering` and vice versa. Common English and German titles have additional variants. For example, `AI Engineer` covers `Agentic AI Engineering`, `Machine Learning Engineer` and `KI-Entwicklung`. `Software Engineer` covers `Software Development` and `Softwareentwickler`. Matching keeps technical terms such as `C++` and `C#` distinct. Language, location and employment filters still apply.
+
+LinkedIn discovery and local matching share the title patterns. On setup-generated jobs.ch feeds, the bot keeps the original queries and rotates up to three additional text searches per city per scan. Search results still depend on the source's coverage, limits and wording.
+
+### Working languages
+
+JobBot estimates language levels from verified CV statements. Check the estimates with `/status`. For the clearest results, use explicit levels in a verified statement such as `English C1, French B2, Italian A1`. The estimates are used only for matching and never added to your CV.
+
+Before drafting and again before submission, JobBot checks the title and description for required languages. The minimum working level is B2, even if a posting lists a lower minimum. A higher explicit requirement such as C1 takes precedence. Optional languages do not disqualify you. If an employer accepts either of two languages, meeting one requirement is enough.
+
+This local check recognizes common English, German and Spanish wording. It can miss unusual phrasing, requirements visible only in an application form, or languages missing from your verified facts. AI qualification review, when enabled, can still flag missing information. Use `/show ID` to see why a processed offer was filtered.
+
+## Reports
+
+Use `/report` for discoveries and confirmed submissions in the last 24 hours plus the current queue. The included config sets `bot.daily_report_hour = 20` in the configured time zone. Remove this setting to disable the scheduled report. The bot queues one report per local day when awake after the configured hour and the current question is resolved or deferred.
 
 ## Automatic applications
 
-Onboarding enables recognized Greenhouse hosted job forms. Other submission routes are configured in `config.toml` and bound to the exact offer/application hostname.
+With `applications.adaptive_forms` enabled, configured routes take priority. For other offers JobBot looks for a public Personio, Lever, Ashby or Greenhouse form. When LinkedIn hides a destination, JobBot can match the company, title and location against employer listings. Eligible jobs with direct hosted forms get priority when role ranking is enabled. Live auto mode checks the form before tailoring, then checks the destination again before sending. A job that requires you to sign in or has no usable form goes to `/manual`. LinkedIn’s native [Easy Apply](https://www.linkedin.com/help/linkedin/answer/a1341543) stays under your control.
+
+- Use `/pending` for answerable questions and `/manual` for jobs you need to finish personally. Use `/show ID` to see the reason. Use `/retry ID` to recheck an older posting. Live auto mode can submit on retry.
+- For a manual job, use `/form ID HTTPS_URL` to supply a public employer application page for that exact vacancy. Only supply a destination you trust with your personal documents. It can receive your application immediately in live auto mode.
+- For supported employer portals including Siemens, BMW, MTU, SAP and Allianz, `/assist ID` opens a temporary Chromium window on the computer running JobBot. Sign in and navigate to the correct job yourself. With live mode enabled, `/fill ID` enters recognized contact details and uploads the CV and letter into unambiguous visible inputs on supported employer domains in the latest tab. Uploading may send data immediately. Check each page and handle any extra documents, declarations, navigation and final submission yourself. Use `/close ID` to close the window without recording a submission.
+- Use `/documents ID` to get your files. For manual jobs, drafts are generated on demand. Check for missing attachments. After you submit personally, use `/applied ID` to record it and prevent further attempts.
+
+JobBot checks the job title and form destination, reads labels and required markers, and matches contact details and prepared documents. It accepts a limited set of title extensions such as a team name only on the same recognized board and vacancy ID. It retries initial page loads up to twice on timeouts and temporary server failures. It never repeats a submission click to recover from an error. Sign-in screens and expired sessions need your attention. With online AI enabled, unfamiliar required text fields can be classified using their labels and control types. The model can select a contact field or request input. JobBot asks about remaining questions one at a time in Telegram. It reuses the same prepared files for subsequent form answers while their inputs still match. A confirmed browser submission includes a Telegram screenshot of the confirmation page.
+
+Install Chromium using the command in the setup table. For sites that need custom mappings, configure a route for the exact hostname.
 
 - **Email:** configure a recruiting address taken from the employer's application instructions. Fill SMTP settings in `.env`. The bot sends all selected PDFs/documents and keeps the `.eml` and message ID.
 - **Browser:** configure CSS selectors for the form, fields, uploads, explicit checkboxes/selects, submit button, and success evidence. Install Chromium first:
@@ -111,7 +164,7 @@ Onboarding enables recognized Greenhouse hosted job forms. Other submission rout
 .\.venv\Scripts\python.exe -m playwright install chromium
 ```
 
-Browser routes support a single-page application form. The built-in Greenhouse adapter matches additional file inputs by label and pauses for newly required uploads. Custom routes can opt in with `match_document_labels = true`. Multi-step portals, embedded frames, existing login sessions, custom widgets, CAPTCHAs, or changed forms need additional adapter work or manual submission. Required unknown fields stop the application. Consent boxes are only checked when you explicitly configure them. Every selected attachment needs an upload mapping. A success marker must appear after submit or the configured success URL must be reached; otherwise the state is `delivery_uncertain`. Screenshots are saved locally for diagnosis.
+Adaptive forms support a single application page, including native fields, searchable dropdowns, radio groups, required checkboxes with an explicit job-specific answer, and cover letters as text or file uploads. Custom routes can opt into additional file matching with `match_document_labels = true`. When Personio has no dedicated cover letter field, JobBot can put the letter in its Other documents slot. Every selected document needs an identified destination. Multi-step portals, embedded forms, unsupported widgets and challenges may require you to finish manually. A success marker must appear after submission or the configured success URL must be reached. Otherwise the state is `delivery_uncertain`. Check with the employer before reconciling. JobBot will never automatically retry an uncertain submission. Screenshots are saved locally.
 
 Greenhouse and Lever public APIs are used for **discovery**. Their direct application POST APIs require credentials controlled by employers, so this bot does not pretend those are available to an applicant. Use an employer's hosted form through a configured browser route, or a recruiting email explicitly offered by the employer. Official references: [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html), [Lever Postings API](https://github.com/lever/postings-api), [Playwright input actions](https://playwright.dev/python/docs/input).
 
